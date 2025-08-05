@@ -1,5 +1,6 @@
 from model_utility import get_model_architecture, get_model_num_params, get_use_liger, disable_flash_attention, get_data_size, get_gpu_count
 from copy import deepcopy
+import math
 
 
 FIXED_BS_CONFIG = {
@@ -13,64 +14,73 @@ FIXED_BS_CONFIG = {
 
 INSTRUCT_CONFIG = {
     "0_1_b": {
-        "lr": 0.0001,
+        "lr": 0.00015,
         "distributed": "ddp",
         "gpu_count": 1,
-        "batch_size": 140,
-        "use_lora": False
+        "batch_size": 160,
+        "use_lora": False,
+        "scheduler": "cosine_with_restarts"
     },
     "1_2_b": {
-        "lr": 0.0001,
+        "lr": 0.00012,
         "distributed": "ddp",
         "gpu_count": 1,
         "use_lora": False,
-        "batch_size": 100,
+        "batch_size": 120,
+        "scheduler": "cosine_with_restarts"
     },
     "2_4_b": {
-        "lr": 7.5e-5,
+        "lr": 8e-5,
         "distributed": "ddp",
         "gpu_count": 1,
-        "batch_size": 48,
+        "batch_size": 56,
+        "scheduler": "polynomial"
     },
     "4_5_b": {
-        "lr": 7e-5,
+        "lr": 7.5e-5,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 40,
+        "batch_size": 48,
+        "scheduler": "polynomial"
     },
     "5_9_b": {
-        "lr": 3.5e-5,
+        "lr": 4e-5,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 28,
+        "batch_size": 32,
+        "scheduler": "cosine"
     },
     "9_12_b": {
-        "lr": 1e-4,
+        "lr": 1.2e-4,
         "distributed": "ddp",
         "gpu_count": 2,
         "use_lora": True,
-        "batch_size": 32,
+        "batch_size": 40,
+        "scheduler": "cosine"
     },
     "12_15_b": {
-        "lr": 1e-4,
+        "lr": 1.1e-4,
         "distributed": "ds",
         "gpu_count": 4,
         "use_lora": True,
-        "batch_size": 30,
+        "batch_size": 36,
+        "scheduler": "cosine"
     },
     "15_40_b": {
-        "lr": 8e-5,
+        "lr": 9e-5,
         "distributed": "ds",
         "gpu_count": 4,
         "use_lora": True,
-        "batch_size": 18,
+        "batch_size": 24,
+        "scheduler": "cosine"
     },
     "40_80_b": {
         "lr": 8e-5,
         "distributed": "ds",
         "gpu_count": 8,
         "use_lora": True,
-        "batch_size": 8,
+        "batch_size": 12,
+        "scheduler": "cosine"
     }        
 }
 
@@ -84,7 +94,8 @@ def get_instruct_config(param_nums: int) -> dict:
             "distributed": "ds",
             "gpu_count": 8,
             "batch_size": 6,
-            "use_lora": True
+            "use_lora": True,
+            "scheduler": "cosine"
         }
     if param_nums < 1_000_000_000:
         result = INSTRUCT_CONFIG["0_1_b"]
@@ -114,11 +125,35 @@ def get_instruct_config(param_nums: int) -> dict:
 
 def get_warmup_steps_by_size(param_nums: int) -> int:
     if param_nums < 4_000_000_000:
-        return 50
-    elif param_nums < 12_000_000_000:
         return 100
-    else:
+    elif param_nums < 12_000_000_000:
         return 150
+    else:
+        return 200
+
+
+def get_adaptive_lr(base_lr: float, model_name: str, param_nums: int) -> float:
+    # Model-specific optimizations
+    if "llama" in model_name.lower():
+        return base_lr * 0.8
+    elif "mistral" in model_name.lower():
+        return base_lr * 0.9
+    elif "qwen" in model_name.lower():
+        return base_lr * 0.85
+    elif "gemma" in model_name.lower():
+        return base_lr * 0.7
+    elif "phi" in model_name.lower():
+        return base_lr * 1.2
+    return base_lr
+
+
+def get_scheduler_config(scheduler_type: str) -> dict:
+    configs = {
+        "cosine": {"lr_scheduler_type": "cosine"},
+        "cosine_with_restarts": {"lr_scheduler_type": "cosine_with_restarts", "lr_scheduler_kwargs": '{"num_cycles": 2}'},
+        "polynomial": {"lr_scheduler_type": "polynomial", "lr_scheduler_kwargs": '{"power": 2.0}'},
+    }
+    return configs.get(scheduler_type, configs["cosine"])
 
 
 def get_run_cmd(config: dict, gpu_nums: int):
@@ -133,6 +168,8 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "packing",
         "disable_fa",
         "warmup_steps",
+        "scheduler_type",
+        "scheduler_kwargs"
     ]
     for key in required_keys:
         if key not in config:
@@ -162,16 +199,21 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --save_strategy epoch \
     --logging_steps 5 \
     --learning_rate {learning_rate} \
-    --weight_decay 0. \
+    --weight_decay 0.01 \
     --warmup_steps {warmup_steps} \
-    --lr_scheduler_type cosine_with_min_lr \
-    --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
+    --lr_scheduler_type {scheduler_type} \
+    --lr_scheduler_kwargs "{scheduler_kwargs}" \
     --tf32 True \
     --gradient_checkpointing {gradient_checkpointing} \
     --optim {optimizer} \
     --use_liger {use_liger} \
     --packing {packing} --disable_fa {disable_fa}"""
     )
+    
+    if config.get("min_lr_rate"):
+        template = template.replace("--lr_scheduler_kwargs \"{scheduler_kwargs}\"", 
+                                  "--lr_scheduler_kwargs \"{{\\\"min_lr_rate\\\": {min_lr_rate}}}\"")
+    
     if run_type == "ds":
         template = template + """ --deepspeed ds_config/zero3.json"""
 
@@ -190,12 +232,16 @@ def get_training_json(train_info: dict) -> dict:
     param_nums = get_model_num_params(model_name, model_path)
     config = get_instruct_config(param_nums)
     warmup_steps = get_warmup_steps_by_size(param_nums)
+    scheduler_config = get_scheduler_config(config.get("scheduler", "cosine"))
+    
+    base_lr = config["lr"]
+    adaptive_lr = get_adaptive_lr(base_lr, model_name, param_nums)
     
     run_config = {
-        "epoch_num": 3,
+        "epoch_num": 2,
         "batch_size": config["batch_size"],
-        "learning_rate": config["lr"],
-        "min_lr_rate": 0.1,
+        "learning_rate": adaptive_lr,
+        "min_lr_rate": 0.05,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -206,51 +252,57 @@ def get_training_json(train_info: dict) -> dict:
         "request_path": train_info["request_path"],
         "distributed": config.get("distributed", "ddp"),
         "gradient_checkpointing": "True",
-        "gradient_accumulation_steps": 4,
-        "warmup_steps": warmup_steps
+        "gradient_accumulation_steps": 2,
+        "warmup_steps": warmup_steps,
+        "scheduler_type": scheduler_config["lr_scheduler_type"],
+        "scheduler_kwargs": scheduler_config.get("lr_scheduler_kwargs", "")
     }
+
+    # Advanced batch size optimization
+    if param_nums < 4_000_000_000:
+        data_size = get_data_size(train_info["request_path"]) if "request_path" in train_info else 10000
+        if data_size < 5000:
+            run_config["batch_size"] = min(run_config["batch_size"], 64)
+        elif data_size > 50000:
+            run_config["batch_size"] = int(run_config["batch_size"] * 1.2)
 
     if model_name in FIXED_BS_CONFIG:
         run_config["batch_size"] = FIXED_BS_CONFIG[model_name]["batch_size"]
     
-    if model_architecture.strip().lower() in [
-        "gptneoxforcausallm",
-        "gptjforcausallm",
-        "phiforcausallm",
-        "falconforcausallm",
-    ]:
+    # Architecture-specific optimizations
+    if model_architecture.strip().lower() in ["gptneoxforcausallm", "gptjforcausallm"]:
         run_config["batch_size"] = int(run_config["batch_size"] // 2)
-        if model_name == "EleutherAI/pythia-160m":
-            run_config["batch_size"] = int(run_config["batch_size"] / 1.5)
-        elif "pythia" in model_name.lower():
-            run_config["batch_size"] = int(run_config["batch_size"] / 1.8)
+        run_config["gradient_accumulation_steps"] = 4
+    elif model_architecture.strip().lower() in ["phiforcausallm", "falconforcausallm"]:
+        run_config["batch_size"] = int(run_config["batch_size"] // 2.5)
+        run_config["learning_rate"] *= 1.2
     
-    if (
-        model_name in ["microsoft/phi-2", "microsoft/phi-1_5"]
-    ): 
+    # Model-specific optimizations
+    if "pythia" in model_name.lower():
+        run_config["batch_size"] = int(run_config["batch_size"] / 1.8)
+        run_config["warmup_steps"] = int(warmup_steps * 1.5)
+    elif "phi" in model_name.lower():
         run_config["batch_size"] = int(run_config["batch_size"] / 4)
-    
-    if "bloom-560m" in model_name or "bloomz-560m" in model_name:
-        run_config["batch_size"] = 8
-    
-    if model_name == "mistralai/Mistral-7B-v0.1":
+        run_config["learning_rate"] *= 1.3
+    elif "bloom" in model_name.lower():
+        run_config["batch_size"] = max(8, int(run_config["batch_size"] / 3))
+    elif "mistral" in model_name.lower():
         run_config["batch_size"] = int(3 * run_config["batch_size"] / 4)
-    
-    if "falcon" in model_name.lower():
+        run_config["optimizer"] = "adamw_torch_fused" if param_nums < 15_000_000_000 else "paged_adamw_8bit"
+    elif "falcon" in model_name.lower():
         run_config["batch_size"] = int(run_config["batch_size"] / 2)
     
+    # Dynamic gradient accumulation
     data_per_step = run_config["batch_size"] * run_config["gpu_nums"]
-    if data_per_step >= 64:
-        run_config["gradient_accumulation_steps"] = 1
-    else:
-        run_config["gradient_accumulation_steps"] = int(64 / data_per_step)
+    target_batch = 128 if param_nums < 10_000_000_000 else 64
+    run_config["gradient_accumulation_steps"] = max(1, int(target_batch / data_per_step))
     
     run_cmd = get_run_cmd(run_config, run_config["gpu_nums"])
     train_request = deepcopy(train_info)
     train_request["save_before_remaining_time"] = 3
     train_request["min_steps"] = 100
     train_request["adjust_batch_size"] = False
-    train_request["periodic_save_steps"] = 500
+    train_request["periodic_save_steps"] = 300
     
     return {
         "train_request": train_request,

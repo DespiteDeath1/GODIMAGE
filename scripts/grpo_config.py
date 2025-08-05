@@ -4,95 +4,106 @@ from copy import deepcopy
 
 GRPO_CONFIG = {
     "0_1_b": {
-        "lr": 0.00015,
+        "lr": 0.00018,
         "distributed": "ddp",
         "gpu_count": 1,
-        "batch_size": 40,
-        "vllm_gpu_memory_utilization": 0.4
+        "batch_size": 48,
+        "vllm_gpu_memory_utilization": 0.35,
+        "num_ppo_epochs": 2
     },
     "1_2_b": {
-        "lr": 7.5e-5,
+        "lr": 8.5e-5,
         "distributed": "ddp",
         "gpu_count": 1,
-        "batch_size": 40,
-        "vllm_gpu_memory_utilization": 0.4
+        "batch_size": 48,
+        "vllm_gpu_memory_utilization": 0.35,
+        "num_ppo_epochs": 2
     },
     "2_4_b": {
-        "lr": 8e-5,
+        "lr": 9e-5,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 42,
-        "vllm_gpu_memory_utilization": 0.35,
-        "use_lora": True
+        "batch_size": 48,
+        "vllm_gpu_memory_utilization": 0.3,
+        "use_lora": True,
+        "num_ppo_epochs": 3
     },
     "4_5_b": {
-        "lr": 8e-5,
+        "lr": 8.5e-5,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 42,
+        "batch_size": 48,
         "use_lora": True,
-        "vllm_gpu_memory_utilization": 0.4
+        "vllm_gpu_memory_utilization": 0.35,
+        "num_ppo_epochs": 3
     },
     "5_6_b": {
-        "lr": 6e-5,
+        "lr": 6.5e-5,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 42,
+        "batch_size": 48,
         "use_lora": True,
-        "vllm_gpu_memory_utilization": 0.4
+        "vllm_gpu_memory_utilization": 0.35,
+        "num_ppo_epochs": 3
     },
     "6_9_b": {
-        "lr": 6e-5,
+        "lr": 6.5e-5,
         "distributed": "ddp",
         "gpu_count": 4,
-        "batch_size": 24,
+        "batch_size": 32,
         "use_lora": True,
-        "vllm_gpu_memory_utilization": 0.5
+        "vllm_gpu_memory_utilization": 0.45,
+        "num_ppo_epochs": 4
     },
     "9_12_b": {
-        "lr": 6.5e-5,   
+        "lr": 7e-5,   
         "distributed": "ddp",
         "gpu_count": 4,
         "use_lora": True,
-        "batch_size": 16,
-        "vllm_gpu_memory_utilization": 0.6
+        "batch_size": 24,
+        "vllm_gpu_memory_utilization": 0.55,
+        "num_ppo_epochs": 4
     },
     "12_15_b": {
-        "lr": 8e-5,
+        "lr": 8.5e-5,
         "distributed": "ddp",
         "gpu_count": 4,
         "use_lora": True,
-        "batch_size": 2,
-        "vllm_gpu_memory_utilization": 0.8,
+        "batch_size": 4,
+        "vllm_gpu_memory_utilization": 0.75,
+        "num_ppo_epochs": 4
     },
     "15_20_b": {
-        "lr": 8e-5,
+        "lr": 8.5e-5,
         "distributed": "ddp",
         "gpu_count": 4,
         "use_lora": True,
-        "batch_size": 16,
-        "vllm_gpu_memory_utilization": 0.6,
+        "batch_size": 20,
+        "vllm_gpu_memory_utilization": 0.55,
         "use_vllm": False,
+        "num_ppo_epochs": 4
     },
     "20_40_b": {
-        "lr": 8e-5,
+        "lr": 8.5e-5,
         "distributed": "ddp",
         "gpu_count": 8,
         "use_lora": True,
-        "batch_size": 16,
-        "vllm_gpu_memory_utilization": 0.6,
+        "batch_size": 20,
+        "vllm_gpu_memory_utilization": 0.55,
         "use_vllm": False,
-        "use_4bit": True
+        "use_4bit": True,
+        "num_ppo_epochs": 3
     },
     "40_80_b": {
         "lr": 8e-5,
         "distributed": "ddp",
         "gpu_count": 8,
         "use_lora": True,
-        "batch_size": 2,
-        "vllm_gpu_memory_utilization": 0.7,
+        "batch_size": 4,
+        "vllm_gpu_memory_utilization": 0.65,
         "use_vllm": False,
-        "use_4bit": True
+        "use_4bit": True,
+        "num_ppo_epochs": 3
     }
 }
 
@@ -140,17 +151,39 @@ def get_grpo_config(param_nums: int) -> dict:
             "distributed": "ds",
             "gpu_count": 8,
             "batch_size": 6,
-            "use_lora": True
+            "use_lora": True,
+            "num_ppo_epochs": 3
         }
 
 
 def get_warmup_steps_by_size(param_nums: int) -> int:
     if param_nums < 4_000_000_000:
-        return 50
-    elif param_nums < 12_000_000_000:
         return 100
-    else:
+    elif param_nums < 12_000_000_000:
         return 150
+    else:
+        return 200
+
+
+def get_adaptive_generations(model_name: str, param_nums: int, base_generations: int) -> int:
+    if "llama" in model_name.lower() or "mistral" in model_name.lower():
+        return base_generations + 2
+    elif "qwen" in model_name.lower() and param_nums > 10_000_000_000:
+        return base_generations + 1
+    elif "gemma" in model_name.lower():
+        return base_generations
+    return base_generations
+
+
+def get_lora_config_by_size(param_nums: int) -> dict:
+    if param_nums < 4_000_000_000:
+        return {"r": 128, "alpha": 256}
+    elif param_nums < 12_000_000_000:
+        return {"r": 192, "alpha": 384}
+    elif param_nums < 20_000_000_000:
+        return {"r": 256, "alpha": 512}
+    else:
+        return {"r": 384, "alpha": 768}
 
 
 def get_run_cmd(config: dict, gpu_nums: int):
@@ -165,6 +198,9 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "num_generations",
         "disable_fa",
         "warmup_steps",
+        "num_ppo_epochs",
+        "lora_r",
+        "lora_alpha"
     ]
     for key in required_keys:
         if key not in config:
@@ -193,7 +229,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --save_strategy no \
     --logging_steps 5 \
     --learning_rate {learning_rate} \
-    --weight_decay 0. \
+    --weight_decay 0.01 \
     --warmup_steps {warmup_steps} \
     --lr_scheduler_type cosine_with_min_lr \
     --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
@@ -201,12 +237,12 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --gradient_checkpointing {gradient_checkpointing} \
     --optim {optimizer} \
     --use_liger {use_liger} --num_generations {num_generations} --vllm_mode colocate --vllm_gpu_memory_utilization {vllm_gpu_memory_utilization} \
-    --disable_fa {disable_fa}"""
+    --disable_fa {disable_fa} --num_ppo_epochs {num_ppo_epochs}"""
     )
     
     if config.get("use_lora", False):
         template += (
-            " --use_peft --lora_r 192 --lora_alpha 384 --lora_target_modules all-linear"
+            " --use_peft --lora_r {lora_r} --lora_alpha {lora_alpha} --lora_target_modules all-linear"
         )
     
     if config.get("use_vllm", True):
@@ -236,12 +272,16 @@ def get_training_json(train_info: dict) -> dict:
     config = get_grpo_config(param_nums)
     print(f"config: {config}")
     warmup_steps = get_warmup_steps_by_size(param_nums)
+    lora_config = get_lora_config_by_size(param_nums)
+    
+    base_generations = 2
+    adaptive_generations = get_adaptive_generations(model_name, param_nums, base_generations)
     
     run_config = {
-        "epoch_num": 2,
+        "epoch_num": 3,
         "batch_size": config["batch_size"],
         "learning_rate": config["lr"],
-        "min_lr_rate": 0.1,
+        "min_lr_rate": 0.05,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -251,88 +291,90 @@ def get_training_json(train_info: dict) -> dict:
         "request_path": train_info["request_path"],
         "distributed": config.get("distributed", "ddp"),
         "gradient_checkpointing": get_gradient_checkpointing(model_name),
-        "gradient_accumulation_steps": 4,
+        "gradient_accumulation_steps": 2,
         "vllm_gpu_memory_utilization": config.get("vllm_gpu_memory_utilization", 0.4),
-        "num_generations": 2,
+        "num_generations": adaptive_generations,
         "use_vllm": get_use_vllm(model_architecture, model_name),
         "tensor_parallel": config.get("tensor_parallel", False),
         "use_4bit": config.get("use_4bit", False),
-        "warmup_steps": warmup_steps
+        "warmup_steps": warmup_steps,
+        "num_ppo_epochs": config.get("num_ppo_epochs", 3),
+        "lora_r": lora_config["r"],
+        "lora_alpha": lora_config["alpha"]
     }
     
+    # Model-specific advanced optimizations
     if model_name == "OpenAssistant/oasst-sft-4-pythia-12b-epoch-3.5":
         run_config["use_lora"] = True
+        run_config["learning_rate"] *= 0.8
     
     if "starcoder" in model_name.lower():
         run_config["batch_size"] = int(run_config["batch_size"] / 1.5)
+        run_config["num_generations"] = max(2, adaptive_generations - 1)
     
     # Special settings for llama-3 models
     if "llama-3" in model_name.lower():
-        run_config["learning_rate"] = 5e-6
-        run_config["num_generations"] = 4
+        run_config["learning_rate"] = 4.5e-6
+        run_config["num_generations"] = 6
+        run_config["num_ppo_epochs"] = 4
     
     # Special settings for large qwen models
     if "qwen" in model_name.lower() and param_nums > 20_000_000_000:
         run_config["batch_size"] = max(2, run_config["batch_size"] // 2)
         run_config["gradient_accumulation_steps"] = 8
+        run_config["learning_rate"] = 6e-6
+    
+    # Gemma-specific optimizations
+    if "gemma" in model_name.lower():
+        if "gemma-2-9b" in model_name:
+            run_config["learning_rate"] = 8e-6
+            run_config["batch_size"] = max(8, run_config["batch_size"] // 2)
+        elif "codegemma" in model_name:
+            run_config["learning_rate"] = 2e-5 if "2b" in model_name else 7e-6
+        else:
+            run_config["learning_rate"] = 7e-6
     
     train_request = deepcopy(train_info)
     train_request["save_before_remaining_time"] = 3
-    train_request["min_steps"] = 100
+    train_request["min_steps"] = 80
     train_request["adjust_batch_size"] = False
-    train_request["periodic_save_steps"] = 500
+    train_request["periodic_save_steps"] = 400
     
-    
+    # Adaptive settings for slow reward functions
     if if_contain_slow_reward_function(train_info["dataset_type"]):
-        train_request["save_before_remaining_time"] = 12
-        if config["label"] == "0_1_b":
-            run_config["batch_size"] = 8
-        elif config["label"] == "1_2_b":
-            run_config["batch_size"] = 10
-        elif config["label"] == "2_4_b":
-            run_config["batch_size"] = 16
-        elif config["label"] == "4_5_b":
-            run_config["batch_size"] = 16
-        elif config["label"] == "5_6_b":
-            run_config["batch_size"] = 16
-        elif config["label"] == "6_9_b":
-            run_config["batch_size"] = 16
-            if model_name == "unsloth/gemma-2-9b-it":
-                run_config["batch_size"] = 8
-        elif config["label"] == "9_12_b":
-            run_config["batch_size"] = 16
-        elif config["label"] == "12_15_b":
-            run_config["batch_size"] = 2
-        elif config["label"] == "15_20_b":
-            run_config["batch_size"] = 2
-        elif config["label"] == "20_40_b":
-            run_config["batch_size"] = 16
-        elif config["label"] == "40_80_b":
-            run_config["batch_size"] = 2
-            
-                
-        elif config["label"] == "13_15_b":
+        train_request["save_before_remaining_time"] = 10
+        # Optimized batch sizes for slow rewards
+        batch_configs = {
+            "0_1_b": 12,
+            "1_2_b": 14,
+            "2_4_b": 20,
+            "4_5_b": 20,
+            "5_6_b": 20,
+            "6_9_b": 20,
+            "9_12_b": 20,
+            "12_15_b": 4,
+            "15_20_b": 4,
+            "20_40_b": 20,
+            "40_80_b": 4,
+            "13_15_b": 16
+        }
+        
+        if config["label"] in batch_configs:
+            run_config["batch_size"] = batch_configs[config["label"]]
+        
+        if model_name == "unsloth/gemma-2-9b-it" and config["label"] == "6_9_b":
             run_config["batch_size"] = 12
     
+    # Dynamic batch optimization
     total_batch_size = run_config["batch_size"] * run_config["gpu_nums"]
-    if total_batch_size < 64:
-        run_config["gradient_accumulation_steps"] = min(4, int(64 / total_batch_size))
+    target_batch = 96 if param_nums < 10_000_000_000 else 64
+    if total_batch_size < target_batch:
+        run_config["gradient_accumulation_steps"] = min(6, int(target_batch / total_batch_size))
     
-    run_config["eval_batch_size"] = 4
-    if run_config["batch_size"] <= 4:
-        run_config["eval_batch_size"] = 2
+    run_config["eval_batch_size"] = min(8, max(2, run_config["batch_size"] // 2))
     
     if not config.get("use_vllm", True):
         run_config["use_vllm"] = False
-
-    if model_name in ["unsloth/gemma-2-9b-it"]:
-        run_config["learning_rate"] = 1e-5
-    if model_name in ["unsloth/codegemma-7b-it", "unsloth/gemma-1.1-2b-it"]:
-        run_config["learning_rate"] = 2.5e-5
-    if model_name in ["zake7749/gemma-2-2b-it-chinese-kyara-dpo", "unsloth/codegemma-2b"]:
-        run_config["learning_rate"] = 1e-5
-    if model_name in ["unsloth/codegemma-7b", "unsloth/gemma-7b-it"]:
-        run_config["learning_rate"] = 8e-6
         
     run_cmd = get_run_cmd(run_config, run_config["gpu_nums"])
     

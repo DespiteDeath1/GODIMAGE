@@ -4,77 +4,87 @@ from copy import deepcopy
 
 DPO_CONFIG = {
     "0_1_b": {
-        "lr": 1.35e-5,
+        "lr": 1.5e-5,
+        "distributed": "ddp",
+        "gpu_count": 1,
+        "batch_size": 20,
+        "beta": 0.15
+    },
+    "1_2_b": {
+        "lr": 1e-5,
         "distributed": "ddp",
         "gpu_count": 1,
         "batch_size": 16,
-    },
-    "1_2_b": {
-        "lr": 8.7e-6,
-        "distributed": "ddp",
-        "gpu_count": 1,
-        "batch_size": 12,
+        "beta": 0.12
     },
     "2_4_b": {
-        "lr": 6.5e-6,
+        "lr": 7e-6,
         "distributed": "ddp",
         "gpu_count": 2,
-        "batch_size": 12,
-        "use_lora": True
+        "batch_size": 16,
+        "use_lora": True,
+        "beta": 0.1
     },
     "4_5_b": {
-        "lr": 6.25e-6,
+        "lr": 6.5e-6,
+        "distributed": "ddp",
+        "gpu_count": 4,
+        "batch_size": 16,
+        "use_lora": True,
+        "beta": 0.1
+    },
+    "5_9_b": {
+        "lr": 8e-6,
         "distributed": "ddp",
         "gpu_count": 4,
         "batch_size": 12,
-        "use_lora": True
-    },
-    "5_9_b": {
-        "lr": 7.5e-6,
-        "distributed": "ddp",
-        "gpu_count": 4,
-        "batch_size": 8,
-        "use_lora": True
+        "use_lora": True,
+        "beta": 0.08
     },
     "9_12_b": {
-        "lr": 5e-6,
+        "lr": 5.5e-6,
+        "distributed": "ds",
+        "gpu_count": 4,
+        "use_lora": True,
+        "batch_size": 40,
+        "gradient_checkpointing": False,
+        "beta": 0.08
+    },
+    "12_14_b": {
+        "lr": 9e-6,
         "distributed": "ds",
         "gpu_count": 4,
         "use_lora": True,
         "batch_size": 32,
-        "gradient_checkpointing": False
-    },
-    "12_14_b": {
-        "lr": 8.5e-6,
-        "distributed": "ds",
-        "gpu_count": 4,
-        "use_lora": True,
-        "batch_size": 24,
-        "gradient_checkpointing": False
+        "gradient_checkpointing": False,
+        "beta": 0.06
     },
     "14_15_b": {
+        "lr": 9e-6,
+        "distributed": "ds",
+        "gpu_count": 8,
+        "use_lora": True,
+        "batch_size": 24,
+        "gradient_checkpointing": False,
+        "beta": 0.06
+    },
+    "15_40_b": {
         "lr": 8.5e-6,
         "distributed": "ds",
         "gpu_count": 8,
         "use_lora": True,
-        "batch_size": 18,
-        "gradient_checkpointing": False
-    },
-    "15_40_b": {
-        "lr": 8e-6,
-        "distributed": "ds",
-        "gpu_count": 8,
-        "use_lora": True,
-        "batch_size": 16,
-        "gradient_checkpointing": False
+        "batch_size": 20,
+        "gradient_checkpointing": False,
+        "beta": 0.05
     },
     "40_80_b": {
         "lr": 8e-6,
         "distributed": "ds",
         "gpu_count": 8,
         "use_lora": True,
-        "batch_size": 8,
-        "gradient_checkpointing": False
+        "batch_size": 12,
+        "gradient_checkpointing": False,
+        "beta": 0.04
     }        
 }
 
@@ -111,7 +121,8 @@ def get_config(param_nums: int) -> dict:
             "distributed": "ds",
             "gpu_count": 8,
             "batch_size": 6,
-            "use_lora": True
+            "use_lora": True,
+            "beta": 0.1
         }
     if param_nums < 4_000_000_000 and param_nums > 1_330_000_000:
         result["gpu_count"] = 2
@@ -122,11 +133,32 @@ def get_config(param_nums: int) -> dict:
 
 def get_warmup_steps_by_size(param_nums: int) -> int:
     if param_nums < 4_000_000_000:
-        return 50
-    elif param_nums < 12_000_000_000:
         return 100
-    else:
+    elif param_nums < 12_000_000_000:
         return 150
+    else:
+        return 200
+
+
+def get_adaptive_beta(model_name: str, default_beta: float) -> float:
+    if "llama" in model_name.lower():
+        return default_beta * 0.8
+    elif "mistral" in model_name.lower():
+        return default_beta * 0.9
+    elif "qwen" in model_name.lower():
+        return default_beta * 1.1
+    return default_beta
+
+
+def get_lora_config_by_size(param_nums: int) -> dict:
+    if param_nums < 4_000_000_000:
+        return {"r": 128, "alpha": 256}
+    elif param_nums < 12_000_000_000:
+        return {"r": 192, "alpha": 384}
+    elif param_nums < 20_000_000_000:
+        return {"r": 256, "alpha": 512}
+    else:
+        return {"r": 384, "alpha": 768}
 
 
 def get_run_cmd(config: dict, gpu_nums: int):
@@ -139,6 +171,9 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "optimizer",
         "disable_fa",
         "warmup_steps",
+        "beta",
+        "lora_r",
+        "lora_alpha"
     ]
     for key in required_keys:
         if key not in config:
@@ -167,19 +202,20 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --save_strategy no \
     --logging_steps 5 \
     --learning_rate {learning_rate} \
-    --weight_decay 0. \
+    --weight_decay 0.01 \
     --warmup_steps {warmup_steps} \
     --lr_scheduler_type cosine_with_min_lr \
     --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
     --tf32 True \
     --gradient_checkpointing {gradient_checkpointing} \
     --optim {optimizer} \
-    --use_liger {use_liger} --disable_fa {disable_fa}"""
+    --use_liger {use_liger} --disable_fa {disable_fa} \
+    --beta {beta}"""
     )
 
     if config.get("use_lora", False):
         template += (
-            " --use_peft --lora_r 192 --lora_alpha 384 --lora_target_modules all-linear"
+            " --use_peft --lora_r {lora_r} --lora_alpha {lora_alpha} --lora_target_modules all-linear"
         )
 
     if run_type == "ds":
@@ -197,12 +233,15 @@ def get_training_json(train_info: dict) -> dict:
     param_nums = get_model_num_params(model_name, model_path)
     config = get_config(param_nums)
     warmup_steps = get_warmup_steps_by_size(param_nums)
+    lora_config = get_lora_config_by_size(param_nums)
+    
+    adaptive_beta = get_adaptive_beta(model_name, config.get("beta", 0.1))
     
     run_config = {
-        "epoch_num": 3,
+        "epoch_num": 2,
         "batch_size": config["batch_size"],
         "learning_rate": config["lr"],
-        "min_lr_rate": 0.1,
+        "min_lr_rate": 0.05,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -213,22 +252,39 @@ def get_training_json(train_info: dict) -> dict:
         "distributed": config.get("distributed", "ddp"),
         "gradient_checkpointing": get_gradient_checkpointing(model_name),
         "gradient_accumulation_steps": 1,
-        "warmup_steps": warmup_steps
+        "warmup_steps": warmup_steps,
+        "beta": adaptive_beta,
+        "lora_r": lora_config["r"],
+        "lora_alpha": lora_config["alpha"]
     }
+    
+    # Model-specific optimizations
+    if "llama" in model_name.lower():
+        run_config["learning_rate"] *= 0.8
+        run_config["optimizer"] = "adamw_torch_fused" if param_nums < 15_000_000_000 else "paged_adamw_8bit"
+    elif "mistral" in model_name.lower() or "mixtral" in model_name.lower():
+        run_config["gradient_accumulation_steps"] = 2
+    elif "qwen" in model_name.lower():
+        run_config["learning_rate"] *= 0.9
+        if param_nums > 20_000_000_000:
+            run_config["batch_size"] = max(2, run_config["batch_size"] // 2)
+            run_config["gradient_accumulation_steps"] = 8
     
     if not config.get("gradient_checkpointing", True):
         run_config["gradient_checkpointing"] = False
     
+    # Dynamic batch size optimization
     total_batch_size = run_config["batch_size"] * run_config["gpu_nums"]
-    if total_batch_size < 64:
-        run_config["gradient_accumulation_steps"] = min(4, int(64 / total_batch_size))
+    target_batch = 96 if param_nums < 10_000_000_000 else 64
+    if total_batch_size < target_batch:
+        run_config["gradient_accumulation_steps"] = min(8, int(target_batch / total_batch_size))
         
     run_cmd = get_run_cmd(run_config, run_config["gpu_nums"])
     train_request = deepcopy(train_info)
     train_request["save_before_remaining_time"] = 3
-    train_request["min_steps"] = 100
+    train_request["min_steps"] = 80
     train_request["adjust_batch_size"] = False
-    train_request["periodic_save_steps"] = 500
+    train_request["periodic_save_steps"] = 400
     
     return {
         "train_request": train_request,
