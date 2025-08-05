@@ -112,6 +112,15 @@ def get_instruct_config(param_nums: int) -> dict:
     return result
 
 
+def get_warmup_steps_by_size(param_nums: int) -> int:
+    if param_nums < 4_000_000_000:
+        return 50
+    elif param_nums < 12_000_000_000:
+        return 100
+    else:
+        return 150
+
+
 def get_run_cmd(config: dict, gpu_nums: int):
     required_keys = [
         "epoch_num",
@@ -123,6 +132,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "use_lora",
         "packing",
         "disable_fa",
+        "warmup_steps",
     ]
     for key in required_keys:
         if key not in config:
@@ -153,7 +163,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --logging_steps 5 \
     --learning_rate {learning_rate} \
     --weight_decay 0. \
-    --warmup_steps 35 \
+    --warmup_steps {warmup_steps} \
     --lr_scheduler_type cosine_with_min_lr \
     --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
     --tf32 True \
@@ -179,11 +189,13 @@ def get_training_json(train_info: dict) -> dict:
     model_architecture = get_model_architecture(model_path)
     param_nums = get_model_num_params(model_name, model_path)
     config = get_instruct_config(param_nums)
+    warmup_steps = get_warmup_steps_by_size(param_nums)
+    
     run_config = {
         "epoch_num": 3,
         "batch_size": config["batch_size"],
         "learning_rate": config["lr"],
-        "min_lr_rate": 0.25,
+        "min_lr_rate": 0.1,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -194,12 +206,9 @@ def get_training_json(train_info: dict) -> dict:
         "request_path": train_info["request_path"],
         "distributed": config.get("distributed", "ddp"),
         "gradient_checkpointing": "True",
-        "gradient_accumulation_steps": 4
+        "gradient_accumulation_steps": 4,
+        "warmup_steps": warmup_steps
     }
-    # data_size = get_data_size(train_info["request_path"])
-    
-    # if run_config["disable_fa"]: # if FA is not usable
-    #     run_config["batch_size"] = run_config["batch_size"] * 2
 
     if model_name in FIXED_BS_CONFIG:
         run_config["batch_size"] = FIXED_BS_CONFIG[model_name]["batch_size"]
@@ -211,7 +220,7 @@ def get_training_json(train_info: dict) -> dict:
         "falconforcausallm",
     ]:
         run_config["batch_size"] = int(run_config["batch_size"] // 2)
-        if model_name == "EleutherAI/pythia-160m":  # reduce more
+        if model_name == "EleutherAI/pythia-160m":
             run_config["batch_size"] = int(run_config["batch_size"] / 1.5)
         elif "pythia" in model_name.lower():
             run_config["batch_size"] = int(run_config["batch_size"] / 1.8)

@@ -144,6 +144,15 @@ def get_grpo_config(param_nums: int) -> dict:
         }
 
 
+def get_warmup_steps_by_size(param_nums: int) -> int:
+    if param_nums < 4_000_000_000:
+        return 50
+    elif param_nums < 12_000_000_000:
+        return 100
+    else:
+        return 150
+
+
 def get_run_cmd(config: dict, gpu_nums: int):
     required_keys = [
         "epoch_num",
@@ -155,6 +164,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "vllm_gpu_memory_utilization",
         "num_generations",
         "disable_fa",
+        "warmup_steps",
     ]
     for key in required_keys:
         if key not in config:
@@ -162,7 +172,6 @@ def get_run_cmd(config: dict, gpu_nums: int):
 
     start_cmd = "python"
     run_type = config["distributed"]
-    # if gpu_nums > 1 and run_type == "ddp":
     gpu_nums = get_gpu_count()
     start_cmd = f"torchrun --nproc_per_node={gpu_nums}"
     if run_type == "ds":
@@ -185,7 +194,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --logging_steps 5 \
     --learning_rate {learning_rate} \
     --weight_decay 0. \
-    --warmup_steps 35 \
+    --warmup_steps {warmup_steps} \
     --lr_scheduler_type cosine_with_min_lr \
     --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
     --tf32 True \
@@ -197,7 +206,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
     
     if config.get("use_lora", False):
         template += (
-            " --use_peft --lora_r 128 --lora_alpha 256 --lora_target_modules all-linear"
+            " --use_peft --lora_r 192 --lora_alpha 384 --lora_target_modules all-linear"
         )
     
     if config.get("use_vllm", True):
@@ -226,11 +235,13 @@ def get_training_json(train_info: dict) -> dict:
     param_nums = get_model_num_params(model_name, model_path)
     config = get_grpo_config(param_nums)
     print(f"config: {config}")
+    warmup_steps = get_warmup_steps_by_size(param_nums)
+    
     run_config = {
         "epoch_num": 2,
         "batch_size": config["batch_size"],
         "learning_rate": config["lr"],
-        "min_lr_rate": 0.25,
+        "min_lr_rate": 0.1,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -245,7 +256,8 @@ def get_training_json(train_info: dict) -> dict:
         "num_generations": 2,
         "use_vllm": get_use_vllm(model_architecture, model_name),
         "tensor_parallel": config.get("tensor_parallel", False),
-        "use_4bit": config.get("use_4bit", False)
+        "use_4bit": config.get("use_4bit", False),
+        "warmup_steps": warmup_steps
     }
     
     if model_name == "OpenAssistant/oasst-sft-4-pythia-12b-epoch-3.5":
@@ -253,6 +265,16 @@ def get_training_json(train_info: dict) -> dict:
     
     if "starcoder" in model_name.lower():
         run_config["batch_size"] = int(run_config["batch_size"] / 1.5)
+    
+    # Special settings for llama-3 models
+    if "llama-3" in model_name.lower():
+        run_config["learning_rate"] = 5e-6
+        run_config["num_generations"] = 4
+    
+    # Special settings for large qwen models
+    if "qwen" in model_name.lower() and param_nums > 20_000_000_000:
+        run_config["batch_size"] = max(2, run_config["batch_size"] // 2)
+        run_config["gradient_accumulation_steps"] = 8
     
     train_request = deepcopy(train_info)
     train_request["save_before_remaining_time"] = 3
@@ -275,7 +297,7 @@ def get_training_json(train_info: dict) -> dict:
             run_config["batch_size"] = 16
         elif config["label"] == "6_9_b":
             run_config["batch_size"] = 16
-            if model_name == "unsloth/gemma-2-9b-it": # encounter OOM error with batch_size 12
+            if model_name == "unsloth/gemma-2-9b-it":
                 run_config["batch_size"] = 8
         elif config["label"] == "9_12_b":
             run_config["batch_size"] = 16
@@ -284,7 +306,7 @@ def get_training_json(train_info: dict) -> dict:
         elif config["label"] == "15_20_b":
             run_config["batch_size"] = 2
         elif config["label"] == "20_40_b":
-            run_config["batch_size"] = 16 # this is high because we use 4bit
+            run_config["batch_size"] = 16
         elif config["label"] == "40_80_b":
             run_config["batch_size"] = 2
             

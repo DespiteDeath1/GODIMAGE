@@ -115,9 +115,18 @@ def get_config(param_nums: int) -> dict:
         }
     if param_nums < 4_000_000_000 and param_nums > 1_330_000_000:
         result["gpu_count"] = 2
-    if param_nums > 13_330_000_000: # 8 GPUs for 13.3B
+    if param_nums > 13_330_000_000:
         result["gpu_count"] = 8
     return result
+
+
+def get_warmup_steps_by_size(param_nums: int) -> int:
+    if param_nums < 4_000_000_000:
+        return 50
+    elif param_nums < 12_000_000_000:
+        return 100
+    else:
+        return 150
 
 
 def get_run_cmd(config: dict, gpu_nums: int):
@@ -129,6 +138,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
         "use_liger",
         "optimizer",
         "disable_fa",
+        "warmup_steps",
     ]
     for key in required_keys:
         if key not in config:
@@ -158,7 +168,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
     --logging_steps 5 \
     --learning_rate {learning_rate} \
     --weight_decay 0. \
-    --warmup_steps 35 \
+    --warmup_steps {warmup_steps} \
     --lr_scheduler_type cosine_with_min_lr \
     --lr_scheduler_kwargs "{\\"min_lr_rate\\": {min_lr_rate}}" \
     --tf32 True \
@@ -169,7 +179,7 @@ def get_run_cmd(config: dict, gpu_nums: int):
 
     if config.get("use_lora", False):
         template += (
-            " --use_peft --lora_r 128 --lora_alpha 256 --lora_target_modules all-linear"
+            " --use_peft --lora_r 192 --lora_alpha 384 --lora_target_modules all-linear"
         )
 
     if run_type == "ds":
@@ -186,11 +196,13 @@ def get_training_json(train_info: dict) -> dict:
     model_architecture = get_model_architecture(model_path)
     param_nums = get_model_num_params(model_name, model_path)
     config = get_config(param_nums)
+    warmup_steps = get_warmup_steps_by_size(param_nums)
+    
     run_config = {
         "epoch_num": 3,
         "batch_size": config["batch_size"],
         "learning_rate": config["lr"],
-        "min_lr_rate": 0.25,
+        "min_lr_rate": 0.1,
         "use_liger": get_use_liger(model_architecture),
         "optimizer": "paged_adamw_8bit",
         "use_lora": config.get("use_lora", False),
@@ -200,7 +212,8 @@ def get_training_json(train_info: dict) -> dict:
         "request_path": train_info["request_path"],
         "distributed": config.get("distributed", "ddp"),
         "gradient_checkpointing": get_gradient_checkpointing(model_name),
-        "gradient_accumulation_steps": 1
+        "gradient_accumulation_steps": 1,
+        "warmup_steps": warmup_steps
     }
     
     if not config.get("gradient_checkpointing", True):
